@@ -1,0 +1,56 @@
+name: Generate Legacy M3U (Android 4.0 http-only)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+  schedule:
+    # 上游同步在 0 */6 运行，半小时后生成老设备版
+    - cron: '30 0,6,12,18 * * *'
+
+permissions:
+  contents: write
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Generate http-only legacy m3u
+        run: |
+          python3 - <<'PY'
+          src = open('tv/iptv4.m3u', encoding='utf-8').read()
+          lines = src.splitlines()
+          out = ['#EXTM3U x-tvg-url="http://epg.51zmt.top:8000/e.xml"']
+          keep = False
+          cur = ''
+          count = 0
+          for ln in lines:
+              if ln.startswith('#EXTINF'):
+                  keep = True
+                  cur = ln
+              elif ln.strip() and not ln.startswith('#'):
+                  if keep and ln.strip().lower().startswith('http://'):
+                      out.append(cur)
+                      out.append(ln.strip())
+                      count += 1
+                  keep = False
+          open('tv/iptv4-legacy.m3u', 'w', encoding='utf-8').write('\n'.join(out) + '\n')
+          print(f'http-only legacy channels: {count}')
+          PY
+
+      - name: Commit if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add tv/iptv4-legacy.m3u
+          if git diff --cached --quiet; then
+            echo "No changes"
+          else
+            git commit -m "更新老设备专用http-only直播源 [skip ci]"
+            git push
+          fi

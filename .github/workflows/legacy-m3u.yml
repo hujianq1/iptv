@@ -20,27 +20,31 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Generate http-only legacy m3u
+      - name: Generate http-only legacy m3u (mainland + GAT)
         run: |
           python3 - <<'PY'
+          # 老设备版 = iptv4 里的 http 源 + gat-fenghuang 的全部源（均 http）
           src = open('tv/iptv4.m3u', encoding='utf-8').read()
           lines = src.splitlines()
           out = ['#EXTM3U x-tvg-url="http://epg.51zmt.top:8000/e.xml"']
-          keep = False
-          cur = ''
-          count = 0
+          keep = False; cur = ''; count = 0
           for ln in lines:
               if ln.startswith('#EXTINF'):
-                  keep = True
-                  cur = ln
+                  keep = True; cur = ln
               elif ln.strip() and not ln.startswith('#'):
                   if keep and ln.strip().lower().startswith('http://'):
-                      out.append(cur)
-                      out.append(ln.strip())
-                      count += 1
+                      out.append(cur); out.append(ln.strip()); count += 1
                   keep = False
-          open('tv/iptv4-legacy.m3u', 'w', encoding='utf-8').write('\n'.join(out) + '\n')
-          print(f'http-only legacy channels: {count}')
+          gat = open('tv/gat-fenghuang.m3u', encoding='utf-8').read().splitlines()
+          added = 0
+          for ln in gat:
+              if ln.startswith('#EXTINF'):
+                  out.append(ln); keep = True
+              elif ln.strip() and not ln.startswith('#') and keep:
+                  out.append(ln.strip()); added += 1; keep = False
+          out.append('')
+          open('tv/iptv4-legacy.m3u', 'w', encoding='utf-8').write('\n'.join(out))
+          print(f'http-only legacy: mainland {count} + GAT {added}')
           PY
 
       - name: Commit if changed
@@ -51,6 +55,6 @@ jobs:
           if git diff --cached --quiet; then
             echo "No changes"
           else
-            git commit -m "更新老设备专用http-only直播源 [skip ci]"
+            git commit -m "更新老设备专用直播源(含凤凰港澳台) [skip ci]"
             git push
           fi

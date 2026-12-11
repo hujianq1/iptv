@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>直播电视 - 老设备兼容版</title>
+<style>
+  body { background:#111; color:#eee; font-family:sans-serif; margin:0; padding:0; font-size:18px; }
+  #head { padding:8px 12px; background:#222; }
+  #head h1 { font-size:22px; margin:4px 0; color:#f33; }
+  #bar { padding:6px 12px; }
+  select, button, input { font-size:18px; padding:6px 10px; margin:4px 2px; background:#333; color:#eee; border:1px solid #666; }
+  button.ch { display:block; width:100%; text-align:left; font-size:22px; padding:12px; margin:2px 0; background:#1c1c1c; color:#eee; border:1px solid #333; }
+  button.ch:focus, button.ch.on { background:#a02; color:#fff; outline:2px solid #f66; }
+  #player { text-align:center; background:#000; }
+  #v { width:100%; max-width:960px; height:auto; background:#000; }
+  #msg { padding:8px 12px; color:#fa0; min-height:22px; }
+  #list { padding:8px 12px 40px 12px; }
+  #paste { display:none; padding:10px; }
+  textarea { width:98%; height:120px; font-size:14px; }
+  .lbl { color:#999; font-size:16px; }
+</style>
+</head>
+<body>
+<div id="head">
+  <h1>直播电视（老设备兼容版）</h1>
+  <span class="lbl">数据: <span id="srcinfo">读取中…</span> | 遥控器: 上下键选台/确认键播放 | 数字键翻页</span>
+</div>
+<div id="player">
+  <video id="v" controls preload="none"></video>
+</div>
+<div id="msg"></div>
+<div id="bar">
+  <span class="lbl">分组:</span> <select id="grp"></select>
+  <button id="btnall" type="button">只看http源(兼容)</button>
+  <button id="prev" type="button">上一个</button>
+  <button id="next" type="button">下一个</button>
+  <button id="last" type="button" style="display:none">继续上次</button>
+  <span id="cnt" class="lbl"></span>
+</div>
+<div id="list"></div>
+<div id="paste">
+  <p class="lbl">在线列表读取失败时：把 m3u 内容粘贴到下面，点“解析”。</p>
+  <textarea id="ptext"></textarea>
+  <button id="btnparse" type="button">解析粘贴内容</button>
+</div>
+<script>
+/* ES5 only - Android 4.0 compatible. No ES6, no MSE, no fetch. */
+(function () {
+  var FILTER_HTTP = 1; /* 1 = http-only by default (old TLS) */
+  var chans = [];      /* {name, group, url} */
+  var shown = [];      /* indexes into chans */
+  var curIdx = -1;     /* index into shown */
+  var v = document.getElementById('v');
+  var msg = document.getElementById('msg');
+  var list = document.getElementById('list');
+  var grp = document.getElementById('grp');
+  var cnt = document.getElementById('cnt');
+  var srcinfo = document.getElementById('srcinfo');
+  var btnall = document.getElementById('btnall');
+  var btnlast = document.getElementById('last');
+
+  function say(s) { msg.innerHTML = String(s).replace(/</g, '&lt;'); }
+
+  /* ---------- parse m3u (ES5) ---------- */
+  /*PARSE-START*/
+  function parseM3U(text) {
+    var out = [];
+    var lines = text.split(/\r?\n/);
+    var cur = null;
+    for (var i = 0; i < lines.length; i++) {
+      var ln = lines[i];
+      if (ln.charAt(0) === '#') {
+        if (ln.indexOf('#EXTINF') === 0) {
+          var name = '';
+          var g = '其他';
+          var p = ln.indexOf(', ');
+          if (p >= 0) { name = ln.substring(p + 2); }
+          else { p = ln.indexOf(','); if (p >= 0) name = ln.substring(p + 1); }
+          var m = ln.match(/group-title="([^"]*)"/);
+          if (m && m[1] !== '') { g = m[1]; }
+          if (name !== '') { cur = { name: name, group: g, url: '' }; }
+        }
+      } else if (ln.replace(/\s/g, '') !== '') {
+        if (cur) { cur.url = ln.replace(/\s/g, ''); out.push(cur); cur = null; }
+      }
+    }
+    return out;
+  }
+  /*PARSE-END*/
+
+  function filterChans() {
+    shown = [];
+    for (var i = 0; i < chans.length; i++) {
+      if (FILTER_HTTP && chans[i].url.indexOf('https://') === 0) continue;
+      shown.push(i);
+    }
+  }
+
+  function groups() {
+    var g = {}, arr = [];
+    for (var i = 0; i < shown.length; i++) { g[chans[shown[i]].group] = 1; }
+    for (var k in g) { if (g.hasOwnProperty(k)) arr.push(k); }
+    arr.sort();
+    return arr;
+  }
+
+  function visibleIdxOf(chIdx) {
+    for (var i = 0; i < shown.length; i++) { if (shown[i] === chIdx) return i; }
+    return -1;
+  }
+
+  /* ---------- rendering ---------- */
+  function renderGroups() {
+    var gs = groups();
+    var h = '<option value="*">全部 (' + shown.length + ')</option>';
+    for (var i = 0; i < gs.length; i++) { h += '<option value="' + gs[i] + '">' + gs[i] + '</option>'; }
+    grp.innerHTML = h;
+  }
+
+  function renderList() {
+    var sel = grp.value;
+    var el = document.getElementById('btnall');
+    el.innerHTML = (FILTER_HTTP ? '显示https源' : '只看http源(兼容)');
+    var h = '';
+    var n = 0;
+    for (var i = 0; i < shown.length; i++) {
+      var c = chans[shown[i]];
+      if (sel !== '*' && c.group !== sel) continue;
+      h += '<button type="button" class="ch" data-i="' + shown[i] + '">' +
+           (i + 1) + '. ' + c.name.replace(/</g, '&lt;') + '</button>';
+      n++;
+    }
+    list.innerHTML = h;
+    cnt.innerHTML = '本组 ' + n + ' 个频道';
+    var btns = list.getElementsByTagName('button');
+    for (var j = 0; j < btns.length; j++) {
+      btns[j].onclick = onPick;
+      btns[j].onfocus = onFocusBtn;
+    }
+  }
+
+  function onFocusBtn(ev) {
+    var t = ev.target || ev.srcElement;
+    try { t.scrollIntoView(false); } catch (e) {}
+  }
+
+  function onPick(ev) {
+    var t = ev.target || ev.srcElement;
+    play(parseInt(t.getAttribute('data-i'), 10));
+  }
+
+  /* ---------- playback ---------- */
+  function play(chIdx) {
+    var c = chans[chIdx];
+    if (!c || c.url === '') return;
+    curIdx = visibleIdxOf(chIdx);
+    say('连接: ' + c.name + ' …');
+    v.setAttribute('src', c.url);
+    try { v.load(); v.play(); } catch (e) { say('浏览器限制自动播放，按遥控器确认键播放'); }
+    var mark = list.getElementsByTagName('button');
+    for (var i = 0; i < mark.length; i++) {
+      mark[i].className = (parseInt(mark[i].getAttribute('data-i'), 10) === chIdx) ? 'ch on' : 'ch';
+    }
+    try {
+      localStorage.setItem('otv_last', String(chIdx));
+      localStorage.setItem('otv_last_name', c.name);
+    } catch (e) {}
+  }
+
+  function step(d) {
+    if (shown.length === 0) return;
+    var n = curIdx + d;
+    if (n < 0) n = 0;
+    if (n >= shown.length) n = shown.length - 1;
+    play(shown[n]);
+  }
+
+  v.onerror = function () {
+    say('播放失败：源可能失效、地区受限，或编码老设备不支持(需H264+AAC)。换一个频道试试。');
+  };
+
+  /* ---------- init ---------- */
+  function useText(text, srcLabel) {
+    chans = parseM3U(text);
+    filterChans();
+    renderGroups();
+    renderList();
+    srcinfo.innerHTML = srcLabel + ' (http-only ' + shown.length + '/' + chans.length + ')';
+    btnlast.style.display = 'none';
+    try {
+      var last = localStorage.getItem('otv_last');
+      var lastName = localStorage.getItem('otv_last_name');
+      if (last !== null && chans[parseInt(last, 10)]) {
+        btnlast.innerHTML = '继续上次: ' + lastName;
+        btnlast.style.display = '';
+        btnlast.onclick = function () { play(parseInt(last, 10)); };
+      }
+    } catch (e) {}
+  }
+
+  function loadList() {
+    var xhr = new XMLHttpRequest();
+    xhr.open('GET', 'tv/iptv4.m3u', true);
+    try { xhr.overrideMimeType('text/plain; charset=utf-8'); } catch (e) {}
+    xhr.onreadystatechange = function () {
+      if (xhr.readyState === 4) {
+        if (xhr.status === 200 || xhr.status === 0) {
+          useText(xhr.responseText, '已加载在线列表');
+        } else {
+          say('在线列表读取失败(status ' + xhr.status + ')，可用下方粘贴模式。');
+          srcinfo.innerHTML = '读取失败';
+          document.getElementById('paste').style.display = 'block';
+        }
+      }
+    };
+    xhr.send(null);
+  }
+
+  document.getElementById('btnparse').onclick = function () {
+    var t = document.getElementById('ptext').value;
+    if (t.length > 10) useText(t, '粘贴内容');
+  };
+
+  btnall.onclick = function () { FILTER_HTTP = FILTER_HTTP ? 0 : 1; filterChans(); renderGroups(); renderList(); };
+
+  grp.onchange = renderList;
+  document.getElementById('prev').onclick = function () { step(-1); };
+  document.getElementById('next').onclick = function () { step(1); };
+
+  /* D-pad / keyboard: arrows switch channel, page up/down jump */
+  document.onkeydown = function (ev) {
+    ev = ev || window.event;
+    var k = ev.keyCode;
+    if (k === 38 || k === 40) { step(k === 38 ? -1 : 1); try { ev.preventDefault(); } catch (e) {} }
+    else if (k === 33 || k === 34) { step(k === 33 ? -10 : 10); try { ev.preventDefault(); } catch (e) {} }
+  };
+
+  loadList();
+})();
+</script>
+</body>
+</html>
